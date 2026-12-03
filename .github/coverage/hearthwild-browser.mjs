@@ -91,6 +91,22 @@ try {
     placed: true, second: false, boards: 7, saved: "board", corrupt: null,
     stopped: true, invalid: true,
   });
+  const slot = page.locator("#hotbar .selected");
+  const beforeWheel = await slot.getAttribute("data-item");
+  assert.ok(beforeWheel);
+  await page.mouse.wheel(0, 80);
+  await page.waitForFunction(before => document.querySelector("#hotbar .selected")?.getAttribute("data-item") !== before, beforeWheel);
+  await page.mouse.wheel(0, -80);
+  await page.waitForFunction(before => document.querySelector("#hotbar .selected")?.getAttribute("data-item") === before, beforeWheel);
+  const view = page.locator("canvas").first();
+  const box = await view.boundingBox();
+  assert.ok(box);
+  const x = box.x + box.width * .58, y = box.y + box.height * .44;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 36, y + 12, { steps: 3 });
+  await page.mouse.up();
+  assert.ok(await view.isVisible());
   const snapshots = [await page.evaluate(() => globalThis.__coverage__)];
   await page.reload();
   await page.getByText("Welcome back. Your glade remembers.").waitFor({ state: "visible" });
