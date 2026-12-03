@@ -224,6 +224,22 @@ try {
   await unsaved.getByText("Your pack & workbench",{exact:true}).waitFor({state:"visible"});
   snapshots.push(await unsaved.evaluate(() => globalThis.__coverage__));
 
+  // A denied pointer lock should leave keyboard-only play available.
+  const keyboardOnly = await browser.newPage();
+  keyboardOnly.on("pageerror", error => faults.push(error.message));
+  await keyboardOnly.addInitScript(() => {
+    HTMLCanvasElement.prototype.requestPointerLock = () =>
+      Promise.reject(new DOMException("Pointer lock denied for fixture", "NotAllowedError"));
+  });
+  await keyboardOnly.goto(origin);
+  await keyboardOnly.locator("#start").click();
+  await keyboardOnly.getByText("Mouse capture unavailable. Drag to look or use arrow keys.",{exact:true}).waitFor({state:"visible"});
+  await keyboardOnly.keyboard.press("Escape");
+  await keyboardOnly.locator("#recover").click();
+  await keyboardOnly.getByText("Back in a clear spot. Your pack is safe.",{exact:true}).waitFor({state:"visible"});
+  await keyboardOnly.keyboard.press("e");
+  await keyboardOnly.getByText("Your pack & workbench",{exact:true}).waitFor({state:"visible"});
+  snapshots.push(await keyboardOnly.evaluate(() => globalThis.__coverage__));
   assert.deepEqual(faults, []);
   const raw = coverage.createCoverageMap({});
   for (const snapshot of snapshots) {
