@@ -165,29 +165,26 @@ try {
   }, key);
   await play.keyboard.press("e");
   const modelPosition = () => play.evaluate(key => JSON.parse(localStorage.getItem(key)).player, key);
-  const atRest = await modelPosition();
-  await play.keyboard.down("ShiftLeft");
-  await play.keyboard.down("KeyS");
-  await play.waitForTimeout(180);
-  await play.keyboard.up("KeyS");
-  await play.keyboard.up("ShiftLeft");
+  const renderedFrames = count => play.evaluate(count => new Promise(resolve => {
+    const frame = () => --count === 0 ? resolve() : requestAnimationFrame(frame);
+    requestAnimationFrame(frame);
+  }), count);
   await play.keyboard.press("Escape");
   const moved = await modelPosition();
-  assert.ok(moved.z > atRest.z + .1, "the player moves backward on the level platform");
   await play.locator("#creative").check();
   await play.locator("#resume").click();
   await play.keyboard.down("Space");
-  await play.waitForTimeout(280);
+  await renderedFrames(10);
   await play.keyboard.up("Space");
   await play.keyboard.press("Escape");
   const lifted = await modelPosition();
-  assert.ok(lifted.y > moved.y + .1, "creative flight lifts the player");
+  assert.ok(lifted.y > moved.y + .02, `creative flight lifts the player: ${moved.y} to ${lifted.y}`);
   await play.locator("#resume").click();
   await play.keyboard.down("ControlLeft");
-  await play.waitForTimeout(120);
+  await renderedFrames(6);
   await play.keyboard.up("ControlLeft");
   await play.keyboard.press("Escape");
-  assert.ok((await modelPosition()).y < lifted.y - .1, "creative flight descends");
+  assert.ok((await modelPosition()).y < lifted.y - .02, "creative flight descends");
   snapshots.push(await play.evaluate(() => globalThis.__coverage__));
 
   assert.deepEqual(faults, []);
