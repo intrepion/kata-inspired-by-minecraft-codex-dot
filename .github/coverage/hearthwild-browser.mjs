@@ -63,6 +63,34 @@ try {
   await page.locator("#sound").check();
   await page.locator("#sensitivity").fill("0.003");
   await page.locator("#resume").click();
+  // A separate model instance tests rules without mutating the running game.
+  const model = await page.evaluate(async () => {
+    const { Game, HEIGHT, World, decodeSave, encodeSave, flightStep } = await import("/src/model.ts");
+    const g = new Game();
+    const duplicate = [];
+    for (let y = 5; y <= 8; y++) duplicate.push(g.mine({ x: 20, y, z: 16 }));
+    const craft = g.craft("boards");
+    const p = { x: 20, y: 5, z: 20 };
+    const blocked = g.place(p, "board", { x: 20.5, y: 5, z: 20.5 });
+    const placed = g.place(p, "board", { x: 22.5, y: 5, z: 20.5 });
+    const second = g.place(p, "board", { x: 22.5, y: 5, z: 20.5 });
+    const saved = decodeSave(encodeSave(g, g.world.safeSpawn()));
+    const w = new World();
+    const flyer = { x: 20.5, y: HEIGHT - 5, z: 20.5 };
+    const unobstructed = flightStep(w, flyer, 1, .1).y;
+    w.set(20, flyer.y + 2, 20, "wood");
+    return {
+      duplicate, craft, blocked, placed, second, boards: g.inventory.board,
+      saved: saved?.game.world.get(p.x, p.y, p.z), corrupt: decodeSave("{broken"),
+      stopped: flightStep(w, flyer, 1, .1).y < unobstructed,
+      invalid: flightStep(w, flyer, 1, 0).y === flyer.y,
+    };
+  });
+  assert.deepEqual(model, {
+    duplicate: [true, true, true, true], craft: true, blocked: false,
+    placed: true, second: false, boards: 7, saved: "board", corrupt: null,
+    stopped: true, invalid: true,
+  });
   const snapshots = [await page.evaluate(() => globalThis.__coverage__)];
   await page.reload();
   await page.getByText("Welcome back. Your glade remembers.").waitFor({ state: "visible" });
