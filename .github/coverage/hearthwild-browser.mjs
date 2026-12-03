@@ -119,6 +119,44 @@ try {
   assert.equal(await page.locator("#creative").isChecked(), false);
   await page.locator("#resume").click();
   snapshots.push(await page.evaluate(() => globalThis.__coverage__));
+
+  // Exercise the real F/G key handlers from a save with level footing and
+  // a wooden block in front of a stone backstop. The running app owns all edits.
+  const fixture = await page.evaluate(async () => {
+    const { Game, encodeSave } = await import("/src/model.ts");
+    const g = new Game();
+    const player = { x: 20.5, y: 10, z: 20.5 };
+    for (let z = 16; z <= 21; z++) {
+      for (let y = 10; y <= 12; y++) g.world.set(20, y, z, "air");
+    }
+    g.world.set(20, 9, 20, "wood");
+    g.world.set(20, 11, 18, "wood");
+    g.world.set(20, 11, 16, "stone");
+    return encodeSave(g, player);
+  });
+  const key = "hearthwild.save.v1";
+  // Pause before writing the fixture so unload from the first scenario
+  // cannot overwrite the starting state of this separately isolated page.
+  const play = await browser.newPage({ viewport: { width: 1024, height: 768 } });
+  play.setDefaultTimeout(8000);
+  play.on("pageerror", error => faults.push(error.message));
+  await play.addInitScript(({key, fixture}) => localStorage.setItem(key, fixture), {key, fixture});
+  await play.goto(origin);
+  await play.getByText("Welcome back. Your glade remembers.").waitFor({ state: "visible" });
+  await play.locator("#fallback").click();
+  await play.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await play.keyboard.press("f");
+  await play.waitForFunction(key => JSON.parse(localStorage.getItem(key)).inventory.wood === 1, key);
+  // The game debounces gathering and placement for 220 ms.
+  await play.evaluate(() => new Promise(resolve => setTimeout(resolve, 250)));
+  await play.keyboard.press("1");
+  await play.keyboard.press("g");
+  await play.waitForFunction(key => {
+    const save = JSON.parse(localStorage.getItem(key));
+    return save.inventory.wood === 0 && save.edits.some(([cell, item]) => cell === "20,11,17" && item === "wood");
+  }, key);
+  snapshots.push(await play.evaluate(() => globalThis.__coverage__));
+
   assert.deepEqual(faults, []);
   const raw = coverage.createCoverageMap({});
   for (const snapshot of snapshots) {
