@@ -16,3 +16,11 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npm audit --audit-level=moderate
+      - name: Report authored browser coverage
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 6
+        run: |
+          npm install --no-save --ignore-scripts --package-lock=false playwright@1.63.0 istanbul-lib-instrument@6.0.3 istanbul-lib-coverage@3.2.2 istanbul-lib-source-maps@5.0.6
+          node node_modules/playwright/cli.js install --with-deps chromium
+          node .github/coverage/hearthwild-browser.mjs
