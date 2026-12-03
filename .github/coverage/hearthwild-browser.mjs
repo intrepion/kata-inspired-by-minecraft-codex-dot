@@ -148,6 +148,14 @@ try {
   await play.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await play.keyboard.press("f");
   await play.waitForFunction(key => JSON.parse(localStorage.getItem(key)).inventory.wood === 5, key);
+  // Gathering the stone backstop without a pick must leave it intact.
+  await play.evaluate(() => new Promise(resolve => setTimeout(resolve, 250)));
+  await play.keyboard.press("f");
+  await play.getByText("Craft a stoneworker pick first.",{exact:true}).waitFor({state:"visible"});
+  await play.evaluate(() => new Promise(resolve => setTimeout(resolve, 250)));
+  await play.keyboard.press("2");
+  await play.keyboard.press("g");
+  await play.getByText("Cannot place here: occupied, outside the glade, or no blocks carried.",{exact:true}).waitFor({state:"visible"});
   // The game debounces gathering and placement for 220 ms.
   await play.evaluate(() => new Promise(resolve => setTimeout(resolve, 250)));
   await play.keyboard.press("1");
@@ -186,6 +194,35 @@ try {
   await play.keyboard.press("Escape");
   assert.ok((await modelPosition()).y < lifted.y - .02, "creative flight descends");
   snapshots.push(await play.evaluate(() => globalThis.__coverage__));
+
+  // A corrupt primary save should recover the last good backup.
+  const restored = await browser.newPage();
+  restored.on("pageerror", error => faults.push(error.message));
+  await restored.addInitScript(({key, fixture}) => {
+    localStorage.setItem(key, "{truncated");
+    localStorage.setItem(key + ".backup", fixture);
+  }, {key,fixture});
+  await restored.goto(origin);
+  await restored.getByText("Welcome back. Your glade remembers.").waitFor({state:"visible"});
+  await restored.locator("#fallback").click();
+  await restored.keyboard.press("e");
+  assert.equal(await restored.locator('[data-recipe="boards"]').isDisabled(), false);
+  snapshots.push(await restored.evaluate(() => globalThis.__coverage__));
+
+  // Storage failure must not prevent entering the world or opening crafting.
+  const unsaved = await browser.newPage();
+  unsaved.on("pageerror", error => faults.push(error.message));
+  await unsaved.addInitScript(() => {
+    for (const name of ["getItem","setItem"]) {
+      Storage.prototype[name] = () => { throw new DOMException("Blocked for this fixture", "SecurityError"); };
+    }
+  });
+  await unsaved.goto(origin);
+  await unsaved.getByText("Storage unavailable. This visit cannot be saved.",{exact:true}).waitFor({state:"visible"});
+  await unsaved.locator("#fallback").click();
+  await unsaved.keyboard.press("e");
+  await unsaved.getByText("Your pack & workbench",{exact:true}).waitFor({state:"visible"});
+  snapshots.push(await unsaved.evaluate(() => globalThis.__coverage__));
 
   assert.deepEqual(faults, []);
   const raw = coverage.createCoverageMap({});
