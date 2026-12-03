@@ -44,7 +44,7 @@ try {
   await boards.waitFor({ state: "visible" });
   assert.equal(await boards.isDisabled(), true);
   await page.keyboard.press("e");
-  await boards.waitFor({ state: "detached" });
+  await boards.waitFor({ state: "hidden" });
   await page.keyboard.press("Escape");
   await page.locator("#fresh").click();
   await page.locator("#cancel").click();
