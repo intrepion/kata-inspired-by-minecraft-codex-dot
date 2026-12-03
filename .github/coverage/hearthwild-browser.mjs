@@ -129,7 +129,8 @@ try {
     for (let z = 16; z <= 21; z++) {
       for (let y = 10; y <= 12; y++) g.world.set(20, y, z, "air");
     }
-    g.world.set(20, 9, 20, "wood");
+    for (let x = 19; x <= 21; x++) for (let z = 19; z <= 22; z++) g.world.set(x, 9, z, "wood");
+    g.inventory.wood = 4;
     g.world.set(20, 11, 18, "wood");
     g.world.set(20, 11, 16, "stone");
     return encodeSave(g, player);
@@ -146,15 +147,47 @@ try {
   await play.locator("#fallback").click();
   await play.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await play.keyboard.press("f");
-  await play.waitForFunction(key => JSON.parse(localStorage.getItem(key)).inventory.wood === 1, key);
+  await play.waitForFunction(key => JSON.parse(localStorage.getItem(key)).inventory.wood === 5, key);
   // The game debounces gathering and placement for 220 ms.
   await play.evaluate(() => new Promise(resolve => setTimeout(resolve, 250)));
   await play.keyboard.press("1");
   await play.keyboard.press("g");
   await play.waitForFunction(key => {
     const save = JSON.parse(localStorage.getItem(key));
-    return save.inventory.wood === 0 && save.edits.some(([cell, item]) => cell === "20,11,17" && item === "wood");
+    return save.inventory.wood === 4 && save.edits.some(([cell, item]) => cell === "20,11,17" && item === "wood");
   }, key);
+  await play.keyboard.press("e");
+  const craftBoards = play.locator('[data-recipe="boards"]');
+  await craftBoards.click();
+  await play.waitForFunction(key => {
+    const p = JSON.parse(localStorage.getItem(key));
+    return p.inventory.wood === 0 && p.inventory.board === 8;
+  }, key);
+  await play.keyboard.press("e");
+  const modelPosition = () => play.evaluate(key => JSON.parse(localStorage.getItem(key)).player, key);
+  const atRest = await modelPosition();
+  await play.keyboard.down("ShiftLeft");
+  await play.keyboard.down("KeyS");
+  await play.waitForTimeout(180);
+  await play.keyboard.up("KeyS");
+  await play.keyboard.up("ShiftLeft");
+  await play.keyboard.press("Escape");
+  const moved = await modelPosition();
+  assert.ok(moved.z > atRest.z + .1, "the player moves backward on the level platform");
+  await play.locator("#creative").check();
+  await play.locator("#resume").click();
+  await play.keyboard.down("Space");
+  await play.waitForTimeout(280);
+  await play.keyboard.up("Space");
+  await play.keyboard.press("Escape");
+  const lifted = await modelPosition();
+  assert.ok(lifted.y > moved.y + .1, "creative flight lifts the player");
+  await play.locator("#resume").click();
+  await play.keyboard.down("ControlLeft");
+  await play.waitForTimeout(120);
+  await play.keyboard.up("ControlLeft");
+  await play.keyboard.press("Escape");
+  assert.ok((await modelPosition()).y < lifted.y - .1, "creative flight descends");
   snapshots.push(await play.evaluate(() => globalThis.__coverage__));
 
   assert.deepEqual(faults, []);
