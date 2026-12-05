@@ -135,6 +135,7 @@ try {
     g.world.set(20, 11, 16, "stone");
     return encodeSave(g, player);
   });
+  await page.close();
   const key = "hearthwild.save.v1";
   // Pause before writing the fixture so unload from the first scenario
   // cannot overwrite the starting state of this separately isolated page.
@@ -194,6 +195,7 @@ try {
   await play.keyboard.press("Escape");
   assert.ok((await modelPosition()).y < lifted.y - .02, "creative flight descends");
   snapshots.push(await play.evaluate(() => globalThis.__coverage__));
+  await play.close();
 
   // A corrupt primary save should recover the last good backup.
   const restored = await browser.newPage();
@@ -207,7 +209,6 @@ try {
   await restored.locator("#fallback").click();
   await restored.keyboard.press("e");
   assert.equal(await restored.locator('[data-recipe="boards"]').isDisabled(), false);
-  snapshots.push(await restored.evaluate(() => globalThis.__coverage__));
 
   // Storage failure must not prevent entering the world or opening crafting.
   const unsaved = await browser.newPage();
@@ -223,6 +224,7 @@ try {
   await unsaved.keyboard.press("e");
   await unsaved.getByText("Your pack & workbench",{exact:true}).waitFor({state:"visible"});
   snapshots.push(await unsaved.evaluate(() => globalThis.__coverage__));
+  await unsaved.close();
 
   // A denied pointer lock should leave keyboard-only play available.
   const keyboardOnly = await browser.newPage();
@@ -234,12 +236,143 @@ try {
   await keyboardOnly.goto(origin);
   await keyboardOnly.locator("#start").click();
   await keyboardOnly.getByText("Mouse capture unavailable. Drag to look or use arrow keys.",{exact:true}).waitFor({state:"visible"});
+  await keyboardOnly.evaluate(() => document.dispatchEvent(new Event("pointerlockerror")));
+  await keyboardOnly.getByText("Use arrow keys or drag to look.",{exact:true}).waitFor({state:"visible"});
   await keyboardOnly.keyboard.press("Escape");
   await keyboardOnly.locator("#recover").click();
   await keyboardOnly.getByText("Back in a clear spot. Your pack is safe.",{exact:true}).waitFor({state:"visible"});
   await keyboardOnly.keyboard.press("e");
   await keyboardOnly.getByText("Your pack & workbench",{exact:true}).waitFor({state:"visible"});
   snapshots.push(await keyboardOnly.evaluate(() => globalThis.__coverage__));
+  await keyboardOnly.close();
+  // Verify legacy migration and malformed saves using the same authored
+  // decoder that restores the browser profile.
+  const recovery = await restored.evaluate(async () => {
+    const { Game, World, decodeSave, encodeSave, flightStep } = await import("/src/model.ts");
+    const g = new Game();
+    const spawn = g.world.safeSpawn();
+    g.inventory.board = 4;
+    g.inventory.wood = 2;
+    const crafted = g.craft("pick");
+    const duplicate = g.craft("pick");
+    const stone = g.mine({ x: 23, y: 5, z: 18 });
+    const fuel = g.craft("glow");
+    const placed = g.place({ x: 24, y: 5, z: 20 }, "glow", spawn);
+    const raw = JSON.parse(encodeSave(g, spawn));
+    const invalid = [
+      { ...raw, inventory: { ...raw.inventory, glow: -1 } },
+      { ...raw, edits: [...raw.edits, raw.edits[0]] },
+      { ...raw, edits: [...raw.edits, ["0,0,0", "air"]] },
+      { ...raw, edits: [...raw.edits, ["12,10", "wood"]] },
+      { ...raw, placedGlow: 0 },
+    ].map(save => decodeSave(JSON.stringify(save)) === null);
+    const old = { ...raw, player: { x: 20.5, y: 0, z: 20.5 } };
+    delete old.gatheredStone;
+    delete old.creative;
+    const migrated = decodeSave(JSON.stringify(old));
+    const wall = new World();
+    const flyer = { x: 20.5, y: 10, z: 20.5 };
+    return {
+      crafted, duplicate, stone, fuel, placed, invalid,
+      safe: migrated?.player, spawn,
+      creative: migrated?.game.creative,
+      gatheredStone: migrated?.game.gatheredStone,
+      glow: migrated?.game.inventory.glow,
+      placedGlow: migrated?.game.placedGlow,
+      invalidMotion: flightStep(wall, flyer, Infinity, .1),
+      flyer,
+    };
+  });
+  assert.deepEqual(recovery, {
+    crafted: true, duplicate: false, stone: true, fuel: true, placed: true,
+    invalid: [true, true, true, true, true], safe: recovery.spawn, spawn: recovery.spawn,
+    creative: false, gatheredStone: true, glow: 1, placedGlow: 1,
+    invalidMotion: recovery.flyer, flyer: recovery.flyer,
+  });
+  snapshots.push(await restored.evaluate(() => globalThis.__coverage__));
+  await restored.close();
+
+  // Menu, hotbar, and movement controls are tested through the real page.
+  // Release held movement while paused, then resume; it must not get stuck.
+  const controls = await browser.newPage({ viewport: { width: 1024, height: 768 } });
+  controls.on("pageerror", error => faults.push(error.message));
+  await controls.addInitScript(({key, fixture}) => localStorage.setItem(key, fixture), {key, fixture});
+  await controls.goto(origin);
+  await controls.locator("#fallback").click();
+  const frame = () => controls.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+  const position = () => controls.evaluate(key => JSON.parse(localStorage.getItem(key)).player, key);
+  await controls.locator('#hotbar [data-item="glow"]').click();
+  assert.equal(await controls.locator("#hotbar .selected").getAttribute("data-item"), "glow");
+  const packed = await controls.evaluate(key => JSON.parse(localStorage.getItem(key)), key);
+  // Right-click is the non-lock placement gesture. The selected, empty slot
+  // must not alter either the pack or the aimed-at block.
+  await controls.locator("canvas").click({ button: "right", position: { x: 512, y: 350 } });
+  await controls.getByText("Cannot place here: occupied, outside the glade, or no blocks carried.", { exact: true }).waitFor({ state: "visible" });
+  const unchanged = await controls.evaluate(key => JSON.parse(localStorage.getItem(key)), key);
+  assert.deepEqual(unchanged.edits, packed.edits);
+  assert.deepEqual(unchanged.inventory, packed.inventory);
+  await controls.locator("#craft").click();
+  await controls.getByRole("heading", { name: "Your pack & workbench" }).waitFor({ state: "visible" });
+  await controls.keyboard.press("Escape");
+  await controls.locator("#modal").waitFor({ state: "hidden" });
+  // The browser event is injected instead of switching the user's desktop.
+  await controls.evaluate(() => {
+    Object.defineProperty(document, "hidden", { value: true, configurable: true });
+    try { document.dispatchEvent(new Event("visibilitychange")); }
+    finally { delete document.hidden; }
+  });
+  await controls.getByRole("heading", { name: "A moment by the hearth." }).waitFor({ state: "visible" });
+  await controls.locator("#resume").click();
+  for (let i = 0; i < 4; i++) await frame();
+  await controls.keyboard.down("Space");
+  for (let i = 0; i < 5; i++) await frame();
+  await controls.keyboard.up("Space");
+  await controls.keyboard.press("Escape");
+  await controls.locator("#resume").waitFor({ state: "visible" });
+  const jumped = await position();
+  assert.ok(jumped.y > 10.05, "a grounded Space press jumps");
+  await controls.locator("#resume").click();
+  await controls.keyboard.down("KeyW");
+  for (let i = 0; i < 4; i++) await frame();
+  await controls.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await controls.locator("#resume").waitFor({ state: "visible" });
+  await controls.keyboard.up("KeyW");
+  const before = await position();
+  assert.ok(before.z < jumped.z - .02, "the held movement key moves forward before blur");
+  await controls.locator("#resume").click();
+  for (let i = 0; i < 5; i++) await frame();
+  await controls.keyboard.press("Escape");
+  const after = await position();
+  assert.deepEqual({ x: after.x, z: after.z }, { x: before.x, z: before.z });
+  // Walk along each axis on the level test clearing. The saved position
+  // measures the actual player, not a synthetic callback or key counter.
+  let last = after;
+  for (const [code, axis, direction] of [["KeyA", "x", -1], ["KeyD", "x", 1], ["KeyS", "z", 1]]) {
+    await controls.locator("#resume").click();
+    if (code === "KeyS") await controls.keyboard.down("ShiftLeft");
+    await controls.keyboard.down(code);
+    for (let i = 0; i < 5; i++) await frame();
+    await controls.keyboard.up(code);
+    if (code === "KeyS") await controls.keyboard.up("ShiftLeft");
+    await controls.keyboard.press("Escape");
+    const next = await position();
+    assert.ok((next[axis] - last[axis]) * direction > .02, code + " moves along the expected axis");
+    last = next;
+  }
+  // Prove keyboard look changes the subsequent direction of movement.
+  await controls.locator("#resume").click();
+  await controls.keyboard.down("ArrowLeft");
+  for (let i = 0; i < 8; i++) await frame();
+  await controls.keyboard.up("ArrowLeft");
+  await controls.keyboard.down("KeyW");
+  for (let i = 0; i < 6; i++) await frame();
+  await controls.keyboard.up("KeyW");
+  await controls.keyboard.press("Escape");
+  const turned = await position();
+  assert.ok(turned.x < last.x - .01, "left look rotates the movement heading");
+  assert.ok(turned.z < last.z - .02, "forward still advances after turning");
+  snapshots.push(await controls.evaluate(() => globalThis.__coverage__));
+  await controls.close();
   assert.deepEqual(faults, []);
   const raw = coverage.createCoverageMap({});
   for (const snapshot of snapshots) {
