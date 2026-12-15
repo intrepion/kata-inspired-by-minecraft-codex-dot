@@ -420,13 +420,29 @@ try {
   assert.ok(afterTouch.player.x > beforeTouch.player.x, "touch movement autosaves without leaving play");
   await touch.locator("#pause").tap();
   await touch.locator("#resume").tap();
-  await touch.keyboard.down("ArrowUp");
-  await touch.waitForFunction(() => document.querySelector("#target")?.textContent === "");
-  await touch.keyboard.up("ArrowUp");
-  await touch.locator("#touch-mine").tap();
-  await touch.getByText("Move closer and aim at a block.", {exact:true}).waitFor();
   snapshots.push(await touch.evaluate(() => globalThis.__coverage__));
   await touch.close();
+
+  // Above the world, the ray has no possible target. This is independent of
+  // frame rate, key hold time and whether a prior resume has rendered yet.
+  const sky = await browser.newPage({ viewport: { width: 840, height: 650 }, hasTouch: true });
+  sky.setDefaultTimeout(10000);
+  sky.on("pageerror", error => faults.push(error.message));
+  await sky.addInitScript(({key, fixture}) => {
+    const save = JSON.parse(fixture);
+    save.creative = true;
+    save.player.y = 23; // Above the test clearing and its five-block interaction reach.
+    localStorage.setItem(key, JSON.stringify(save));
+  }, {key, fixture});
+  await sky.goto(origin);
+  await sky.getByText("Welcome back. Your glade remembers.",{exact:true}).waitFor();
+  await sky.locator("#fallback").tap();
+  await sky.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await sky.locator("#target").textContent(),"");
+  await sky.locator("#touch-mine").tap();
+  await sky.getByText("Move closer and aim at a block.", {exact:true}).waitFor();
+  snapshots.push(await sky.evaluate(() => globalThis.__coverage__));
+  await sky.close();
 
   // Coverage follows the authored model through the same browser import.
   const lights = await browser.newPage();
@@ -547,6 +563,13 @@ try {
   }));
   await captured.keyboard.up("ArrowRight");
   await captured.keyboard.up("ArrowDown");
+  await captured.keyboard.down("ArrowUp");
+  await captured.evaluate(() => new Promise(resolve => {
+    let n=3;
+    const f=()=>--n?requestAnimationFrame(f):resolve();
+    requestAnimationFrame(f);
+  }));
+  await captured.keyboard.up("ArrowUp");
   await captured.keyboard.press("Escape");
   snapshots.push(await captured.evaluate(() => globalThis.__coverage__));
   await captured.close();
