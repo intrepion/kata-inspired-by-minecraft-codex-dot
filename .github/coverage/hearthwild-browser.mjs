@@ -60,6 +60,7 @@ try {
   await page.setViewportSize({ width: 1024, height: 768 });
   assert.ok(await page.locator("canvas").isVisible());
   await page.keyboard.press("Escape");
+  await page.locator("#sound").uncheck();
   await page.locator("#sound").check();
   await page.locator("#sensitivity").fill("0.003");
   await page.locator("#resume").click();
@@ -373,6 +374,183 @@ try {
   assert.ok(turned.z < last.z - .02, "forward still advances after turning");
   snapshots.push(await controls.evaluate(() => globalThis.__coverage__));
   await controls.close();
+  // An invalid primary with no usable backup starts a fresh world.
+  const damaged = await browser.newPage();
+  damaged.on("pageerror", error => faults.push(error.message));
+  await damaged.addInitScript(key => localStorage.setItem(key, "{unfinished"), key);
+  await damaged.goto(origin);
+  await damaged.getByText("A damaged save was ignored. A fresh glade is ready.", { exact: true }).waitFor();
+  snapshots.push(await damaged.evaluate(() => globalThis.__coverage__));
+  await damaged.close();
+
+  // Use the shipped touch controls and a separate, flat test clearing.
+  const touch = await browser.newPage({ viewport: { width: 840, height: 650 }, hasTouch: true });
+  touch.setDefaultTimeout(10000);
+  touch.on("pageerror", error => faults.push(error.message));
+  await touch.addInitScript(({key, fixture}) => {
+    localStorage.setItem(key, fixture);
+    HTMLCanvasElement.prototype.requestPointerLock = () => {
+      throw new Error("Touch must not request pointer lock");
+    };
+  }, {key, fixture});
+  await touch.goto(origin);
+  await touch.locator("#start").tap();
+  assert.equal(await touch.locator("#modal").isVisible(), false);
+  const readTouchSave = () => touch.evaluate(key => JSON.parse(localStorage.getItem(key)), key);
+  await touch.locator("#touch-mine").tap();
+  await touch.waitForFunction(key => JSON.parse(localStorage.getItem(key)).inventory.wood === 5, key);
+  await touch.evaluate(() => new Promise(resolve => setTimeout(resolve, 250)));
+  await touch.locator("#touch-place").tap();
+  await touch.waitForFunction(key => JSON.parse(localStorage.getItem(key)).inventory.wood === 4, key);
+  const beforeTouch = await readTouchSave();
+  const right = touch.locator('#touch [data-key="KeyD"]');
+  const touchBox = await right.boundingBox();
+  assert.ok(touchBox);
+  const input = await touch.context().newCDPSession(touch);
+  await input.send("Input.dispatchTouchEvent", {type: "touchStart", touchPoints: [{x:touchBox.x+touchBox.width/2,y:touchBox.y+touchBox.height/2}]});
+  await touch.evaluate(() => new Promise(resolve => {
+    let n = 5;
+    const step = () => --n ? requestAnimationFrame(step) : resolve();
+    requestAnimationFrame(step);
+  }));
+  await input.send("Input.dispatchTouchEvent", {type: "touchCancel", touchPoints: []});
+  await input.detach();
+  await touch.waitForFunction(({key, x}) => JSON.parse(localStorage.getItem(key)).player.x > x + .02, {key, x:beforeTouch.player.x}, { timeout: 12000 });
+  const afterTouch = await readTouchSave();
+  assert.ok(afterTouch.player.x > beforeTouch.player.x, "touch movement autosaves without leaving play");
+  await touch.locator("#pause").tap();
+  await touch.locator("#resume").tap();
+  await touch.keyboard.down("ArrowUp");
+  await touch.waitForFunction(() => document.querySelector("#target")?.textContent === "");
+  await touch.keyboard.up("ArrowUp");
+  await touch.locator("#touch-mine").tap();
+  await touch.getByText("Move closer and aim at a block.", {exact:true}).waitFor();
+  snapshots.push(await touch.evaluate(() => globalThis.__coverage__));
+  await touch.close();
+
+  // Coverage follows the authored model through the same browser import.
+  const lights = await browser.newPage();
+  lights.on("pageerror", error => faults.push(error.message));
+  await lights.goto(origin);
+  const lit = await lights.evaluate(async () => {
+    const { Game, World, HEIGHT, SIZE, decodeSave, encodeSave } = await import("/src/model.ts");
+    const g = new Game();
+    const empty = new World();
+    empty.cells.clear();
+    const spawn = empty.safeSpawn();
+    g.pick = true;
+    g.gatheredStone = true;
+    for (let x = 5; x < 11; x++) g.world.set(x, 8, 5, "board");
+    for (let x = 5; x < 18; x++) g.world.set(x, 9, 6, "glow");
+    const raw = encodeSave(g, g.world.safeSpawn());
+    const save = JSON.parse(raw);
+    const invalid = [
+      { ...save, edits: save.edits.concat([["05,8,5", "board"]]) },
+      { ...save, placedBoards: save.placedBoards + 1 },
+      { ...save, creative: "yes" },
+      { ...save, gatheredStone: "yes" },
+    ].every(data => decodeSave(JSON.stringify(data)) === null);
+    const builder = new Game();
+    const feet = { x:20.5, y:10, z:20.5 };
+    const invalidPoint = builder.world.collides({...feet,x:NaN});
+    builder.inventory.wood = 1;
+    const outside = builder.place({x:SIZE,y:10,z:20}, "wood", feet);
+    builder.creative = true;
+    const build = builder.place({x:15,y:10,z:20}, "glow", feet);
+    const remove = builder.mine({x:15,y:10,z:20});
+    const meadow = builder.mine({x:20,y:4,z:20});
+    return {
+      spawn, expected:{x:20.5,y:HEIGHT+1,z:20.5}, invalid, raw,
+      invalidPoint,outside,build,remove,meadow,inventory:builder.inventory,
+      tooLong:decodeSave(" ".repeat(2_000_001))===null,
+    };
+  });
+  assert.deepEqual(lit.spawn,lit.expected);
+  assert.ok(lit.invalid && lit.invalidPoint && lit.tooLong);
+  assert.equal(lit.outside,false);
+  assert.ok(lit.build && lit.remove && lit.meadow);
+  assert.equal(lit.inventory.wood,1);
+  assert.equal(lit.inventory.glow,0);
+  assert.equal(lit.inventory.dirt,0);
+  snapshots.push(await lights.evaluate(() => globalThis.__coverage__));
+  await lights.close();
+  const litWorld = await browser.newPage();
+  litWorld.setDefaultTimeout(8000);
+  litWorld.on("pageerror", error => faults.push(error.message));
+  await litWorld.addInitScript(({key, raw}) => localStorage.setItem(key, raw), {key, raw:lit.raw});
+  await litWorld.goto(origin);
+  await litWorld.locator("#fallback").click();
+  await litWorld.getByText("The glade is yours.", {exact:true}).waitFor();
+  await litWorld.keyboard.press("e");
+  assert.equal(await litWorld.locator('[data-recipe="pick"]').isDisabled(), true);
+  snapshots.push(await litWorld.evaluate(() => globalThis.__coverage__));
+  await litWorld.close();
+  // Emulate only the browser's pointer-lock boundary in a separate test page.
+  // Real click/move events still go through the game, with no OS capture.
+  const captured = await browser.newPage({viewport:{width:1000,height:740}});
+  captured.setDefaultTimeout(8000);
+  captured.on("pageerror", error => faults.push(error.message));
+  await captured.addInitScript(({key,fixture}) => {
+    localStorage.setItem(key,fixture);
+    let lock = null;
+    Object.defineProperty(document,"pointerLockElement",{configurable:true,get:()=>lock});
+    document.exitPointerLock = () => {
+      if (!lock) return;
+      lock = null;
+      document.dispatchEvent(new Event("pointerlockchange"));
+    };
+    let tried = false;
+    HTMLCanvasElement.prototype.requestPointerLock = function () {
+      if (!tried) { tried=true; throw new DOMException("Pointer lock unavailable", "NotSupportedError"); }
+      lock=this;
+    };
+  }, {key,fixture});
+  await captured.goto(origin);
+  await captured.keyboard.press("Escape");
+  await captured.keyboard.press("w");
+  assert.ok(await captured.locator("#start").isVisible());
+  const capturedCanvas = captured.locator("canvas").first();
+  await capturedCanvas.dispatchEvent("pointerdown", {button:0});
+  await capturedCanvas.dispatchEvent("pointermove", {movementX:5});
+  const closedSlot = await captured.locator("#hotbar .selected").getAttribute("data-item");
+  await captured.mouse.wheel(0,80);
+  assert.equal(await captured.locator("#hotbar .selected").getAttribute("data-item"),closedSlot);
+  await captured.locator("#start").click();
+  await captured.getByText("Drag to look or use arrow keys.",{exact:true}).waitFor();
+  await captured.evaluate(() => {
+    const canvas=document.querySelector("canvas");
+    Object.defineProperty(document,"pointerLockElement",{configurable:true,get:()=>canvas});
+    document.exitPointerLock=()=>{
+      Object.defineProperty(document,"pointerLockElement",{configurable:true,get:()=>null});
+      document.dispatchEvent(new Event("pointerlockchange"));
+    };
+  });
+  await capturedCanvas.click({position:{x:500,y:320}});
+  await captured.waitForFunction(key => JSON.parse(localStorage.getItem(key)).inventory.wood===5,key);
+  await capturedCanvas.dispatchEvent("pointermove", {movementX:0,movementY:0});
+  await captured.evaluate(() => document.exitPointerLock());
+  await captured.getByRole("heading",{name:"A moment by the hearth."}).waitFor();
+  await captured.locator("#resume").click();
+  await captured.evaluate(() => new Promise(resolve => setTimeout(resolve,250)));
+  await capturedCanvas.click({position:{x:500,y:320}});
+  const currentPack = await captured.evaluate(key => JSON.parse(localStorage.getItem(key)).inventory.wood, key);
+  assert.equal(currentPack,5,"the desktop click cannot collect the stone without a pick");
+  await captured.keyboard.down("KeyW");
+  await captured.keyboard.down("KeyW");
+  await captured.keyboard.up("KeyW");
+  await captured.keyboard.down("ArrowRight");
+  await captured.keyboard.down("ArrowDown");
+  await captured.evaluate(() => new Promise(resolve => {
+    let n=3;
+    const f=()=>--n?requestAnimationFrame(f):resolve();
+    requestAnimationFrame(f);
+  }));
+  await captured.keyboard.up("ArrowRight");
+  await captured.keyboard.up("ArrowDown");
+  await captured.keyboard.press("Escape");
+  snapshots.push(await captured.evaluate(() => globalThis.__coverage__));
+  await captured.close();
+
   assert.deepEqual(faults, []);
   const raw = coverage.createCoverageMap({});
   for (const snapshot of snapshots) {
@@ -386,7 +564,7 @@ try {
     const measured = report.fileCoverageFor(file);
     const summary = measured.toSummary().data;
     console.log("UNCOVERED LINES", file, JSON.stringify(measured.getUncoveredLines()));
-    console.log("BRANCH GAPS", file, JSON.stringify(Object.entries(measured.b).filter(([, hits]) => hits.some(n => n === 0)).map(([id, hits]) => [measured.branchMap[id].line, hits])));
+    console.log("BRANCH GAPS", file, JSON.stringify(Object.entries(measured.b).filter(([, hits]) => hits.some(n => n === 0)).map(([id, hits]) => [measured.branchMap[id].loc?.start.line ?? measured.branchMap[id].locations[0]?.start.line ?? null, hits])));
     console.log("AUTHORED", file, JSON.stringify({lines: summary.lines, branches: summary.branches}));
   }
   const { lines, branches } = report.getCoverageSummary().data;
